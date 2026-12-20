@@ -1,0 +1,2167 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Clash XR — Mobile AR &amp; VR Strategy Game</title>
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <style>
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; user-select: none; }
+    html, body {
+      margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+      background: #0b1220; font-family: 'Inter', system-ui, -apple-system, sans-serif;
+      color: #f8fafc; touch-action: none;
+    }
+    #cameraFeed {
+      position: fixed; inset: 0; width: 100%; height: 100%;
+      object-fit: cover; z-index: 0; display: none;
+      transform: scale(1.02);
+    }
+    #gameContainer {
+      position: fixed; inset: 0; width: 100%; height: 100%; z-index: 1;
+    }
+    canvas { display: block; width: 100%; height: 100%; }
+
+    /* VR Split-Screen Overlay */
+    #vrOverlay {
+      position: fixed; inset: 0; z-index: 15; pointer-events: none; display: none;
+    }
+    .vr-divider {
+      position: absolute; left: 50%; top: 0; bottom: 0; width: 4px;
+      background: rgba(0, 0, 0, 0.85); transform: translateX(-50%);
+      box-shadow: 0 0 18px rgba(0,0,0,0.9);
+    }
+    .vr-reticle {
+      position: absolute; top: 50%; width: 18px; height: 18px;
+      border: 2px solid #facc15; border-radius: 50%;
+      transform: translate(-50%, -50%);
+      box-shadow: 0 0 8px rgba(250, 204, 21, 0.9);
+    }
+    .vr-reticle::after {
+      content: ''; position: absolute; left: 50%; top: 50%;
+      width: 4px; height: 4px; border-radius: 50%; background: #facc15;
+      transform: translate(-50%, -50%);
+    }
+    .vr-reticle-left { left: 25%; }
+    .vr-reticle-right { left: 75%; }
+
+    /* Glass HUD styling */
+    .hud-glass {
+      background: rgba(15, 23, 42, 0.78);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+    }
+    .clash-btn {
+      transition: transform 0.1s ease, filter 0.15s ease, border-color 0.15s ease;
+    }
+    .clash-btn:active { transform: scale(0.94); }
+    .clash-card-selected {
+      border-color: #facc15 !important;
+      box-shadow: 0 0 0 2px rgba(250, 204, 21, 0.45), 0 6px 16px rgba(0,0,0,0.5);
+      transform: translateY(-4px);
+    }
+
+    /* Hide scrollbar for horizontal dock */
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+
+    @keyframes floatUp {
+      0% { opacity: 1; transform: translate(-50%, 0) scale(1); }
+      100% { opacity: 0; transform: translate(-50%, -44px) scale(1.15); }
+    }
+    .float-text {
+      position: fixed; pointer-events: none; z-index: 30;
+      font-weight: 800; font-size: 14px; text-shadow: 0 2px 6px rgba(0,0,0,0.9);
+      animation: floatUp 0.95s ease-out forwards;
+    }
+  </style>
+</head>
+<body>
+  <!-- Live Mobile Camera Video Background for AR / MR -->
+  <video id="cameraFeed" autoplay playsinline muted></video>
+
+  <!-- 3D Three.js Canvas Container -->
+  <div id="gameContainer"></div>
+
+  <!-- VR Cardboard Split-Screen Guides & Dual Reticles -->
+  <div id="vrOverlay">
+    <div class="vr-divider"></div>
+    <div class="vr-reticle vr-reticle-left"></div>
+    <div class="vr-reticle vr-reticle-right"></div>
+    <div class="absolute bottom-24 left-1/2 -translate-x-1/2 bg-black/70 text-amber-300 text-xs font-semibold px-3 py-1 rounded-full border border-amber-400/40 whitespace-nowrap">
+      VR Gaze Mode: Aim reticle &amp; tap screen or press Space
+    </div>
+  </div>
+
+  <!-- Floating Combat / Loot Notifications Container -->
+  <div id="floatLayer" class="fixed inset-0 pointer-events-none z-30"></div>
+
+  <!-- Toast Banner -->
+  <div id="toast" class="fixed top-20 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-xl hud-glass text-xs sm:text-sm font-semibold text-amber-200 opacity-0 pointer-events-none transition-opacity duration-200 text-center max-w-[90vw]"></div>
+
+  <!-- TOP HUD BAR -->
+  <header id="topHud" class="fixed top-0 left-0 right-0 z-20 p-2 sm:p-3 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
+    <!-- Left: Resources & Trophies -->
+    <div class="flex items-center gap-1.5 sm:gap-2 pointer-events-auto flex-wrap">
+      <div class="hud-glass rounded-xl px-2.5 py-1.5 flex items-center gap-1.5">
+        <span class="w-4 h-4 rounded-full bg-amber-400 inline-block shadow-inner border border-amber-200"></span>
+        <span id="goldDisplay" class="text-xs sm:text-sm font-extrabold text-amber-300 tabular-nums">1200</span>
+      </div>
+      <div class="hud-glass rounded-xl px-2.5 py-1.5 flex items-center gap-1.5">
+        <span class="w-4 h-4 rounded-full bg-fuchsia-500 inline-block shadow-inner border border-fuchsia-200"></span>
+        <span id="elixirDisplay" class="text-xs sm:text-sm font-extrabold text-fuchsia-300 tabular-nums">1200</span>
+      </div>
+      <div class="hud-glass rounded-xl px-2.5 py-1.5 flex items-center gap-1.5">
+        <span class="text-xs sm:text-sm">🏆</span>
+        <span id="trophyDisplay" class="text-xs sm:text-sm font-extrabold text-sky-300 tabular-nums">0</span>
+      </div>
+      <button id="collectAllBtn" class="clash-btn hidden hud-glass rounded-xl px-2.5 py-1.5 text-xs font-bold text-emerald-300 border-emerald-400/50 hover:bg-emerald-500/20">
+        Collect +<span id="pendingLootDisplay">0</span>
+      </button>
+    </div>
+
+    <!-- Right: AR / VR / Gyro / Audio / Help Controls -->
+    <div class="flex items-center gap-1.5 pointer-events-auto">
+      <div class="hud-glass rounded-xl p-1 flex items-center gap-1">
+        <button id="mode3dBtn" class="clash-btn px-2 py-1 rounded-lg text-[11px] sm:text-xs font-bold bg-amber-500 text-slate-950">3D</button>
+        <button id="modeArBtn" class="clash-btn px-2 py-1 rounded-lg text-[11px] sm:text-xs font-bold text-slate-200 hover:bg-white/10">AR Cam</button>
+        <button id="modeVrBtn" class="clash-btn px-2 py-1 rounded-lg text-[11px] sm:text-xs font-bold text-slate-200 hover:bg-white/10">VR Split</button>
+      </div>
+      <button id="gyroBtn" title="Toggle Mobile Gyroscope Look" class="clash-btn hud-glass rounded-xl px-2.5 py-1.5 text-xs font-bold text-slate-200 hover:bg-white/10">
+        Gyro: Off
+      </button>
+      <button id="muteBtn" title="Toggle Sound" class="clash-btn hud-glass rounded-xl px-2.5 py-1.5 text-xs font-bold text-slate-200 hover:bg-white/10">
+        🔊
+      </button>
+      <button id="helpBtn" title="Controls &amp; Guide" class="clash-btn hud-glass rounded-xl px-2.5 py-1.5 text-xs font-bold text-slate-200 hover:bg-white/10">
+        ?
+      </button>
+    </div>
+  </header>
+
+  <!-- AR SCALE & TILT MINI-BAR (Visible in AR / VR Camera mode) -->
+  <div id="arControlsBar" class="hidden fixed top-14 right-2 sm:right-3 z-20 hud-glass rounded-xl px-3 py-2 flex items-center gap-3 text-xs">
+    <label class="flex items-center gap-1.5">
+      <span class="text-slate-300 font-semibold">Scale</span>
+      <input id="arScaleSlider" type="range" min="0.55" max="1.6" step="0.05" value="1.0" class="w-20 accent-amber-400" />
+    </label>
+    <button id="arRecenterBtn" class="clash-btn px-2 py-1 rounded-lg bg-sky-500/20 border border-sky-400/40 text-sky-200 font-bold">
+      Recenter
+    </button>
+  </div>
+
+  <!-- BATTLE STATUS BAR (Visible during Attack or Defense Wave) -->
+  <div id="battleHud" class="hidden fixed top-14 left-1/2 -translate-x-1/2 z-20 hud-glass rounded-2xl px-4 py-2 flex items-center gap-4 sm:gap-6">
+    <div class="text-center">
+      <div class="text-[10px] uppercase tracking-wider text-slate-400 font-bold" id="battleTitleLabel">Raid</div>
+      <div id="battleTimer" class="text-sm sm:text-base font-black text-white tabular-nums">02:00</div>
+    </div>
+    <div class="flex items-center gap-1 text-lg sm:text-xl" id="battleStars">
+      <span id="star1" class="opacity-25">⭐</span>
+      <span id="star2" class="opacity-25">⭐</span>
+      <span id="star3" class="opacity-25">⭐</span>
+    </div>
+    <div class="text-center">
+      <div class="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Destruction</div>
+      <div id="destructionPct" class="text-sm sm:text-base font-black text-amber-300 tabular-nums">0%</div>
+    </div>
+    <button id="endBattleBtn" class="clash-btn px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-xs font-extrabold text-white shadow">
+      End
+    </button>
+  </div>
+
+  <!-- SELECTED BUILDING INSPECTOR PANEL (Village Mode) -->
+  <div id="inspectorPanel" class="hidden fixed left-2 sm:left-3 bottom-28 sm:bottom-32 z-20 hud-glass rounded-2xl p-3 w-64 max-w-[90vw]">
+    <div class="flex items-start justify-between gap-2 mb-2">
+      <div>
+        <div id="inspName" class="text-sm font-extrabold text-white">Cannon Lv.1</div>
+        <div id="inspStats" class="text-[11px] text-slate-300">HP 420 • DPS 34</div>
+      </div>
+      <button id="inspCloseBtn" class="text-slate-400 hover:text-white text-sm font-bold px-1">✕</button>
+    </div>
+    <div class="flex items-center gap-1.5">
+      <button id="inspUpgradeBtn" class="clash-btn flex-1 py-1.5 px-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold">
+        Upgrade (300G)
+      </button>
+      <button id="inspRemoveBtn" class="clash-btn py-1.5 px-2.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/35 border border-rose-400/40 text-rose-200 text-xs font-bold">
+        Sell
+      </button>
+    </div>
+  </div>
+
+  <!-- BOTTOM DOCK -->
+  <footer id="bottomDock" class="fixed bottom-0 left-0 right-0 z-20 p-2 sm:p-3 flex flex-col gap-2 pointer-events-none">
+    <!-- Primary Mode Action Row (Village Mode Only) -->
+    <div id="villageActionRow" class="flex items-center justify-between gap-2 pointer-events-auto">
+      <div class="flex items-center gap-2">
+        <button id="startRaidBtn" class="clash-btn px-4 py-2 rounded-2xl bg-gradient-to-b from-amber-400 to-orange-600 text-slate-950 font-black text-xs sm:text-sm shadow-lg border border-amber-200/70 flex items-center gap-1.5">
+          <span>⚔️</span> <span>ATTACK RAID</span>
+        </button>
+        <button id="defendWaveBtn" class="clash-btn px-3 py-2 rounded-2xl bg-gradient-to-b from-sky-500 to-indigo-700 text-white font-extrabold text-xs sm:text-sm shadow-lg border border-sky-300/40 flex items-center gap-1.5">
+          <span>🛡️</span> <span class="hidden sm:inline">DEFEND WAVE</span><span class="sm:hidden">DEFEND</span>
+        </button>
+      </div>
+      <div class="hud-glass rounded-xl px-2.5 py-1.5 text-[11px] sm:text-xs font-bold text-slate-200 flex items-center gap-2">
+        <span>TH Lv.<span id="thLevelDisplay" class="text-amber-300">1</span></span>
+        <span class="text-slate-500">|</span>
+        <span>Stage <span id="stageDisplay" class="text-sky-300">1</span>/5</span>
+      </div>
+    </div>
+
+    <!-- Attack Action Row (Attack Mode Only) -->
+    <div id="attackInfoRow" class="hidden flex items-center justify-between gap-2 pointer-events-auto">
+      <div class="hud-glass rounded-xl px-3 py-1.5 text-xs font-bold text-emerald-300 flex items-center gap-2">
+        <span id="enemyBaseName">Goblin Outpost</span>
+        <span class="text-slate-400">•</span>
+        <span class="text-slate-200">Tap green border to deploy</span>
+      </div>
+      <button id="nextBaseBtn" class="clash-btn hud-glass rounded-xl px-3 py-1.5 text-xs font-extrabold text-amber-300 border-amber-400/40 hover:bg-amber-500/20">
+        Next Match ↻
+      </button>
+    </div>
+
+    <!-- Scrollable Card Tray (Buildings in Village / Troops in Raid) -->
+    <div id="cardTray" class="hud-glass rounded-2xl p-2 flex items-center gap-2 overflow-x-auto no-scrollbar pointer-events-auto"></div>
+  </footer>
+
+  <!-- BATTLE SUMMARY MODAL -->
+  <div id="resultModal" class="hidden fixed inset-0 z-40 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="hud-glass rounded-3xl p-6 max-w-sm w-full text-center border border-amber-400/30">
+      <div id="resultBadge" class="text-xs font-black uppercase tracking-widest text-amber-300 mb-1">Victory!</div>
+      <h2 id="resultTitle" class="text-2xl font-black text-white mb-3">Raid Complete</h2>
+      <div id="resultStars" class="text-4xl mb-4 tracking-widest">⭐⭐⭐</div>
+      <div class="grid grid-cols-3 gap-2 mb-5">
+        <div class="bg-slate-900/70 rounded-xl p-2.5 border border-white/10">
+          <div class="text-[10px] text-slate-400 font-bold uppercase">Gold</div>
+          <div id="resGold" class="text-sm font-black text-amber-300">+0</div>
+        </div>
+        <div class="bg-slate-900/70 rounded-xl p-2.5 border border-white/10">
+          <div class="text-[10px] text-slate-400 font-bold uppercase">Elixir</div>
+          <div id="resElixir" class="text-sm font-black text-fuchsia-300">+0</div>
+        </div>
+        <div class="bg-slate-900/70 rounded-xl p-2.5 border border-white/10">
+          <div class="text-[10px] text-slate-400 font-bold uppercase">Trophies</div>
+          <div id="resTrophies" class="text-sm font-black text-sky-300">+0</div>
+        </div>
+      </div>
+      <div class="flex gap-2">
+        <button id="returnHomeBtn" class="clash-btn flex-1 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-sm">
+          Return to Village
+        </button>
+        <button id="raidAgainBtn" class="clash-btn flex-1 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-sm border border-white/15">
+          Next Raid
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- HELP & AR/VR GUIDE MODAL -->
+  <div id="helpModal" class="hidden fixed inset-0 z-40 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="hud-glass rounded-3xl p-5 max-w-md w-full border border-white/15">
+      <div class="flex items-center justify-between mb-3">
+        <h2 class="text-lg font-black text-amber-300">Clash XR — AR &amp; VR Guide</h2>
+        <button id="closeHelpBtn" class="text-slate-400 hover:text-white font-bold px-2 py-1">✕</button>
+      </div>
+      <div class="space-y-2.5 text-xs sm:text-sm text-slate-200 leading-relaxed">
+        <p><strong class="text-amber-300">AR Cam Mode:</strong> Opens your mobile rear camera and projects your 3D village onto your real-world desk or floor. Use the <em>Scale</em> slider to resize the island.</p>
+        <p><strong class="text-amber-300">VR Split Mode:</strong> Stereoscopic side-by-side rendering for mobile VR headsets (Google Cardboard / phone goggles) with optional camera passthrough. Aim with the center reticle and tap anywhere (or press <kbd class="px-1.5 py-0.5 bg-slate-800 rounded border border-white/20">Space</kbd>) to deploy troops or place buildings.</p>
+        <p><strong class="text-amber-300">Controls:</strong> Drag with 1 finger (or mouse) to orbit, pinch or scroll to zoom, toggle <strong>Gyro</strong> on mobile to look around by tilting your phone. Tap collectors to harvest loot, tap buildings to upgrade, and tap the green outer ring during raids to deploy troops!</p>
+      </div>
+      <div class="mt-4 pt-3 border-t border-white/10 flex items-center justify-between gap-2">
+        <button id="resetSaveBtn" class="clash-btn px-3 py-1.5 rounded-xl bg-rose-500/20 border border-rose-400/40 text-rose-200 text-xs font-bold">
+          Reset Village Save
+        </button>
+        <button id="gotItHelpBtn" class="clash-btn px-4 py-1.5 rounded-xl bg-amber-500 text-slate-950 text-xs font-black">
+          Play Now
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (function() {
+      'use strict';
+
+      // =========================================================================
+      // 1. SYNTHESIZED WEB AUDIO ENGINE (Zero external audio files)
+      // =========================================================================
+      const AudioFX = {
+        ctx: null,
+        muted: false,
+        init() {
+          if (!this.ctx) {
+            const AC = window.AudioContext || window.webkitAudioContext;
+            if (AC) this.ctx = new AC();
+          }
+          if (this.ctx && this.ctx.state === 'suspended') {
+            this.ctx.resume().catch(() => {});
+          }
+        },
+        play(type) {
+          if (this.muted) return;
+          this.init();
+          if (!this.ctx) return;
+          const now = this.ctx.currentTime;
+          try {
+            if (type === 'build') {
+              this.tone(180, 90, 0.14, 'triangle', 0.18, now);
+              this.tone(360, 520, 0.08, 'sine', 0.1, now + 0.06);
+            } else if (type === 'coin') {
+              this.tone(880, 1320, 0.12, 'sine', 0.14, now);
+              this.tone(1320, 1760, 0.14, 'sine', 0.12, now + 0.08);
+            } else if (type === 'deploy') {
+              this.tone(320, 480, 0.09, 'sine', 0.12, now);
+            } else if (type === 'cannon') {
+              this.tone(140, 38, 0.22, 'sawtooth', 0.16, now);
+            } else if (type === 'arrow') {
+              this.tone(920, 420, 0.07, 'triangle', 0.07, now);
+            } else if (type === 'wizard') {
+              this.tone(520, 960, 0.14, 'sine', 0.1, now);
+              this.tone(760, 380, 0.14, 'triangle', 0.08, now + 0.05);
+            } else if (type === 'explode') {
+              this.tone(110, 30, 0.28, 'sawtooth', 0.18, now);
+            } else if (type === 'heal') {
+              this.tone(523, 784, 0.25, 'sine', 0.12, now);
+              this.tone(659, 1046, 0.25, 'sine', 0.1, now + 0.09);
+            } else if (type === 'victory') {
+              [523, 659, 784, 1046].forEach((f, i) => {
+                this.tone(f, f * 1.02, 0.24, 'triangle', 0.14, now + i * 0.11);
+              });
+            } else if (type === 'error') {
+              this.tone(180, 120, 0.12, 'sawtooth', 0.1, now);
+            }
+          } catch (e) {}
+        },
+        tone(f1, f2, dur, wave, vol, start) {
+          const osc = this.ctx.createOscillator();
+          const gain = this.ctx.createGain();
+          osc.type = wave;
+          osc.frequency.setValueAtTime(f1, start);
+          osc.frequency.exponentialRampToValueAtTime(Math.max(20, f2), start + dur);
+          gain.gain.setValueAtTime(vol, start);
+          gain.gain.exponentialRampToValueAtTime(0.001, start + dur);
+          osc.connect(gain);
+          gain.connect(this.ctx.destination);
+          osc.start(start);
+          osc.stop(start + dur);
+        }
+      };
+
+      // =========================================================================
+      // 2. GAME CATALOG: BUILDINGS, TROOPS, & CAMPAIGN BASES
+      // =========================================================================
+      const GRID_SIZE = 12; // 12x12 tiles (-6..5)
+      const TILE_SIZE = 1.0;
+
+      const BUILDINGS = {
+        townhall: {
+          id: 'townhall', name: 'Town Hall', icon: '🏰', costGold: 0, costElixir: 0,
+          hp: 1500, dps: 0, range: 0, isDefense: false, maxCount: 1, color: 0xd97706
+        },
+        goldmine: {
+          id: 'goldmine', name: 'Gold Mine', icon: '⛏️', costGold: 0, costElixir: 150,
+          hp: 420, dps: 0, range: 0, isDefense: false, prodRate: 8, maxCount: 4, color: 0xfacc15
+        },
+        collector: {
+          id: 'collector', name: 'Elixir Pump', icon: '🧪', costGold: 150, costElixir: 0,
+          hp: 420, dps: 0, range: 0, isDefense: false, prodRate: 8, maxCount: 4, color: 0xd946ef
+        },
+        cannon: {
+          id: 'cannon', name: 'Cannon', icon: '💣', costGold: 250, costElixir: 0,
+          hp: 520, dps: 46, range: 4.4, fireRate: 0.9, targetsAir: false, isDefense: true, maxCount: 6, color: 0x475569
+        },
+        archer_tower: {
+          id: 'archer_tower', name: 'Archer Tower', icon: '🏹', costGold: 350, costElixir: 0,
+          hp: 460, dps: 42, range: 5.4, fireRate: 0.55, targetsAir: true, isDefense: true, maxCount: 5, color: 0x92400e
+        },
+        wizard_tower: {
+          id: 'wizard_tower', name: 'Wizard Tower', icon: '🔮', costGold: 550, costElixir: 0,
+          hp: 580, dps: 56, range: 4.2, fireRate: 1.25, splash: 1.4, targetsAir: true, isDefense: true, maxCount: 3, color: 0x7c3aed
+        },
+        wall: {
+          id: 'wall', name: 'Stone Wall', icon: '🧱', costGold: 50, costElixir: 0,
+          hp: 650, dps: 0, range: 0, isDefense: false, isWall: true, maxCount: 36, color: 0x94a3b8
+        },
+        camp: {
+          id: 'camp', name: 'Army Camp', icon: '⛺', costGold: 0, costElixir: 250,
+          hp: 380, dps: 0, range: 0, isDefense: false, maxCount: 3, color: 0xef4444
+        }
+      };
+
+      const TROOPS = {
+        barbarian: {
+          id: 'barbarian', name: 'Barbarian', icon: '⚔️', costElixir: 45,
+          hp: 150, dps: 36, speed: 1.85, range: 0.7, flying: false, favorite: 'any', color: 0xf59e0b
+        },
+        archer: {
+          id: 'archer', name: 'Archer', icon: '🏹', costElixir: 55,
+          hp: 95, dps: 30, speed: 2.0, range: 2.8, flying: false, favorite: 'any', color: 0xec4899
+        },
+        giant: {
+          id: 'giant', name: 'Giant', icon: '🛡️', costElixir: 130,
+          hp: 620, dps: 44, speed: 1.15, range: 0.85, flying: false, favorite: 'defense', color: 0xfb923c
+        },
+        wallbreaker: {
+          id: 'wallbreaker', name: 'Bomber', icon: '💥', costElixir: 80,
+          hp: 85, dps: 220, speed: 2.4, range: 0.65, flying: false, favorite: 'wall', suicide: true, splash: 1.6, color: 0xe2e8f0
+        },
+        dragon: {
+          id: 'dragon', name: 'Dragon', icon: '🐉', costElixir: 220,
+          hp: 540, dps: 75, speed: 1.75, range: 2.3, flying: true, favorite: 'any', splash: 1.1, color: 0xdc2626
+        },
+        heal: {
+          id: 'heal', name: 'Heal Spell', icon: '✨', costElixir: 140,
+          isSpell: true, radius: 2.5, duration: 6.0, healPerSec: 65, color: 0xfde047
+        }
+      };
+
+      const CAMPAIGN_BASES = [
+        {
+          name: 'Stage 1: Goblin Outpost',
+          rewardGold: 450, rewardElixir: 450, rewardTrophies: 24,
+          buildings: [
+            { type: 'townhall', gx: 5, gz: 5, level: 1 },
+            { type: 'cannon', gx: 3, gz: 5, level: 1 },
+            { type: 'archer_tower', gx: 7, gz: 5, level: 1 },
+            { type: 'goldmine', gx: 5, gz: 3, level: 1 },
+            { type: 'collector', gx: 5, gz: 7, level: 1 },
+            { type: 'wall', gx: 4, gz: 4, level: 1 }, { type: 'wall', gx: 5, gz: 4, level: 1 }, { type: 'wall', gx: 6, gz: 4, level: 1 },
+            { type: 'wall', gx: 4, gz: 6, level: 1 }, { type: 'wall', gx: 5, gz: 6, level: 1 }, { type: 'wall', gx: 6, gz: 6, level: 1 }
+          ]
+        },
+        {
+          name: 'Stage 2: Iron Watch',
+          rewardGold: 700, rewardElixir: 700, rewardTrophies: 32,
+          buildings: [
+            { type: 'townhall', gx: 5, gz: 5, level: 2 },
+            { type: 'cannon', gx: 3, gz: 4, level: 1 },
+            { type: 'cannon', gx: 7, gz: 6, level: 1 },
+            { type: 'archer_tower', gx: 5, gz: 3, level: 2 },
+            { type: 'goldmine', gx: 3, gz: 7, level: 1 },
+            { type: 'collector', gx: 7, gz: 3, level: 1 },
+            { type: 'camp', gx: 5, gz: 8, level: 1 },
+            { type: 'wall', gx: 4, gz: 4, level: 1 }, { type: 'wall', gx: 6, gz: 4, level: 1 },
+            { type: 'wall', gx: 4, gz: 6, level: 1 }, { type: 'wall', gx: 6, gz: 6, level: 1 },
+            { type: 'wall', gx: 4, gz: 5, level: 1 }, { type: 'wall', gx: 6, gz: 5, level: 1 }
+          ]
+        },
+        {
+          name: 'Stage 3: Arcane Bastion',
+          rewardGold: 1050, rewardElixir: 1050, rewardTrophies: 42,
+          buildings: [
+            { type: 'townhall', gx: 5, gz: 5, level: 2 },
+            { type: 'wizard_tower', gx: 5, gz: 3, level: 1 },
+            { type: 'cannon', gx: 3, gz: 5, level: 2 },
+            { type: 'cannon', gx: 7, gz: 5, level: 2 },
+            { type: 'archer_tower', gx: 5, gz: 7, level: 2 },
+            { type: 'goldmine', gx: 2, gz: 3, level: 2 },
+            { type: 'collector', gx: 8, gz: 7, level: 2 },
+            { type: 'wall', gx: 4, gz: 4, level: 2 }, { type: 'wall', gx: 5, gz: 4, level: 2 }, { type: 'wall', gx: 6, gz: 4, level: 2 },
+            { type: 'wall', gx: 4, gz: 6, level: 2 }, { type: 'wall', gx: 5, gz: 6, level: 2 }, { type: 'wall', gx: 6, gz: 6, level: 2 },
+            { type: 'wall', gx: 4, gz: 5, level: 2 }, { type: 'wall', gx: 6, gz: 5, level: 2 }
+          ]
+        },
+        {
+          name: 'Stage 4: Dragon Keep',
+          rewardGold: 1450, rewardElixir: 1450, rewardTrophies: 54,
+          buildings: [
+            { type: 'townhall', gx: 5, gz: 5, level: 3 },
+            { type: 'wizard_tower', gx: 3, gz: 3, level: 2 },
+            { type: 'wizard_tower', gx: 7, gz: 7, level: 2 },
+            { type: 'archer_tower', gx: 7, gz: 3, level: 2 },
+            { type: 'archer_tower', gx: 3, gz: 7, level: 2 },
+            { type: 'cannon', gx: 5, gz: 2, level: 2 },
+            { type: 'cannon', gx: 5, gz: 8, level: 2 },
+            { type: 'goldmine', gx: 2, gz: 5, level: 2 },
+            { type: 'collector', gx: 8, gz: 5, level: 2 },
+            { type: 'wall', gx: 4, gz: 4, level: 2 }, { type: 'wall', gx: 5, gz: 4, level: 2 }, { type: 'wall', gx: 6, gz: 4, level: 2 },
+            { type: 'wall', gx: 4, gz: 6, level: 2 }, { type: 'wall', gx: 5, gz: 6, level: 2 }, { type: 'wall', gx: 6, gz: 6, level: 2 },
+            { type: 'wall', gx: 4, gz: 5, level: 2 }, { type: 'wall', gx: 6, gz: 5, level: 2 }
+          ]
+        },
+        {
+          name: 'Stage 5: Obsidian Citadel',
+          rewardGold: 2200, rewardElixir: 2200, rewardTrophies: 75,
+          buildings: [
+            { type: 'townhall', gx: 5, gz: 5, level: 3 },
+            { type: 'wizard_tower', gx: 4, gz: 3, level: 3 },
+            { type: 'wizard_tower', gx: 6, gz: 7, level: 3 },
+            { type: 'archer_tower', gx: 7, gz: 4, level: 3 },
+            { type: 'archer_tower', gx: 3, gz: 6, level: 3 },
+            { type: 'cannon', gx: 3, gz: 3, level: 3 },
+            { type: 'cannon', gx: 7, gz: 7, level: 3 },
+            { type: 'cannon', gx: 5, gz: 8, level: 3 },
+            { type: 'goldmine', gx: 2, gz: 4, level: 3 },
+            { type: 'collector', gx: 8, gz: 6, level: 3 },
+            { type: 'wall', gx: 4, gz: 4, level: 3 }, { type: 'wall', gx: 5, gz: 4, level: 3 }, { type: 'wall', gx: 6, gz: 4, level: 3 },
+            { type: 'wall', gx: 4, gz: 6, level: 3 }, { type: 'wall', gx: 5, gz: 6, level: 3 }, { type: 'wall', gx: 6, gz: 6, level: 3 },
+            { type: 'wall', gx: 4, gz: 5, level: 3 }, { type: 'wall', gx: 6, gz: 5, level: 3 }
+          ]
+        }
+      ];
+
+      const DEFAULT_VILLAGE = [
+        { type: 'townhall', gx: 5, gz: 5, level: 1 },
+        { type: 'goldmine', gx: 3, gz: 4, level: 1 },
+        { type: 'collector', gx: 7, gz: 4, level: 1 },
+        { type: 'cannon', gx: 4, gz: 7, level: 1 },
+        { type: 'archer_tower', gx: 6, gz: 7, level: 1 },
+        { type: 'camp', gx: 5, gz: 3, level: 1 },
+        { type: 'wall', gx: 4, gz: 6, level: 1 },
+        { type: 'wall', gx: 5, gz: 6, level: 1 },
+        { type: 'wall', gx: 6, gz: 6, level: 1 }
+      ];
+
+      // =========================================================================
+      // 3. PERSISTENT STATE
+      // =========================================================================
+      const SAVE_KEY = 'clash_xr_save_v1';
+      let state = {
+        gold: 1200,
+        elixir: 1200,
+        trophies: 0,
+        stageIndex: 0,
+        pendingGold: 0,
+        pendingElixir: 0,
+        village: JSON.parse(JSON.stringify(DEFAULT_VILLAGE)),
+        // Runtime mode
+        gameMode: 'village', // 'village' | 'attack' | 'defend'
+        viewMode: '3d',      // '3d' | 'ar' | 'vr'
+        gyroEnabled: false,
+        selectedBuildType: null,
+        selectedTroopType: 'barbarian',
+        selectedBuildingObj: null
+      };
+
+      function loadSave() {
+        try {
+          const raw = localStorage.getItem(SAVE_KEY);
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (parsed && Array.isArray(parsed.village) && parsed.village.length > 0) {
+              state.gold = Number(parsed.gold) || 1200;
+              state.elixir = Number(parsed.elixir) || 1200;
+              state.trophies = Number(parsed.trophies) || 0;
+              state.stageIndex = Math.max(0, Math.min(CAMPAIGN_BASES.length - 1, Number(parsed.stageIndex) || 0));
+              state.village = parsed.village;
+            }
+          }
+        } catch (e) {}
+      }
+
+      function saveGame() {
+        try {
+          localStorage.setItem(SAVE_KEY, JSON.stringify({
+            gold: Math.floor(state.gold),
+            elixir: Math.floor(state.elixir),
+            trophies: Math.floor(state.trophies),
+            stageIndex: state.stageIndex,
+            village: state.village
+          }));
+        } catch (e) {}
+      }
+
+      // =========================================================================
+      // 4. THREE.JS SCENE, AR CAMERA & VR STEREO SETUP
+      // =========================================================================
+      let scene, renderer, mainCamera, leftCamera, rightCamera;
+      let worldRoot, gridGroup, entitiesGroup, fxGroup;
+      let raycaster = new THREE.Raycaster();
+      let groundPlane;
+      let hoverHighlight;
+      let deployRingMesh;
+      let arStream = null;
+
+      // Camera orbit parameters
+      let camYaw = 0.65;
+      let camPitch = 0.78; // radians from horizon
+      let camDist = 15.5;
+      let camTarget = new THREE.Vector3(0, 0.2, 0);
+      let gyroBaseAlpha = null, gyroBaseBeta = null;
+
+      // Runtime entities
+      let activeBuildings = [];
+      let activeTroops = [];
+      let activeProjectiles = [];
+      let activeParticles = [];
+      let activeSpells = [];
+      let battleState = {
+        active: false,
+        timer: 120,
+        totalBuildings: 0,
+        destroyedCount: 0,
+        thDestroyed: false,
+        stars: 0,
+        lootGold: 0,
+        lootElixir: 0,
+        baseRewardGold: 0,
+        baseRewardElixir: 0,
+        baseRewardTrophies: 0,
+        waveSpawnQueue: [],
+        waveSpawnTimer: 0
+      };
+
+      function gridToWorld(gx, gz) {
+        return new THREE.Vector3(
+          (gx - GRID_SIZE / 2 + 0.5) * TILE_SIZE,
+          0,
+          (gz - GRID_SIZE / 2 + 0.5) * TILE_SIZE
+        );
+      }
+
+      function worldToGrid(x, z) {
+        return {
+          gx: Math.floor(x / TILE_SIZE + GRID_SIZE / 2),
+          gz: Math.floor(z / TILE_SIZE + GRID_SIZE / 2)
+        };
+      }
+
+      function initThree() {
+        const container = document.getElementById('gameContainer');
+        scene = new THREE.Scene();
+
+        renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+        renderer.setSize(container.clientWidth, container.clientHeight);
+        renderer.shadowMap.enabled = true;
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+        container.appendChild(renderer.domElement);
+
+        const aspect = container.clientWidth / Math.max(1, container.clientHeight);
+        mainCamera = new THREE.PerspectiveCamera(52, aspect, 0.1, 120);
+        leftCamera = new THREE.PerspectiveCamera(56, aspect / 2, 0.1, 120);
+        rightCamera = new THREE.PerspectiveCamera(56, aspect / 2, 0.1, 120);
+
+        // Lighting
+        const hemiLight = new THREE.HemisphereLight(0xe0f2fe, 0x1e3a2f, 0.85);
+        scene.add(hemiLight);
+
+        const dirLight = new THREE.DirectionalLight(0xfffbeb, 1.05);
+        dirLight.position.set(10, 18, 9);
+        dirLight.castShadow = true;
+        dirLight.shadow.mapSize.width = 1024;
+        dirLight.shadow.mapSize.height = 1024;
+        dirLight.shadow.camera.near = 2;
+        dirLight.shadow.camera.far = 45;
+        const d = 11;
+        dirLight.shadow.camera.left = -d;
+        dirLight.shadow.camera.right = d;
+        dirLight.shadow.camera.top = d;
+        dirLight.shadow.camera.bottom = -d;
+        scene.add(dirLight);
+
+        // Root group (scaled/positioned in AR)
+        worldRoot = new THREE.Group();
+        scene.add(worldRoot);
+
+        gridGroup = new THREE.Group();
+        entitiesGroup = new THREE.Group();
+        fxGroup = new THREE.Group();
+        worldRoot.add(gridGroup, entitiesGroup, fxGroup);
+
+        buildIslandEnvironment();
+        setBackdrop3D(true);
+        updateCameras();
+      }
+
+      function setBackdrop3D(enabled) {
+        if (enabled) {
+          renderer.setClearColor(0x0b1528, 1);
+        } else {
+          renderer.setClearColor(0x000000, 0);
+        }
+      }
+
+      function buildIslandEnvironment() {
+        // Floating stone base underneath the grass
+        const baseGeo = new THREE.BoxGeometry(GRID_SIZE + 1.2, 0.9, GRID_SIZE + 1.2);
+        const baseMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.9 });
+        const stoneBase = new THREE.Mesh(baseGeo, baseMat);
+        stoneBase.position.y = -0.5;
+        stoneBase.receiveShadow = true;
+        gridGroup.add(stoneBase);
+
+        // Grass arena surface
+        const grassGeo = new THREE.BoxGeometry(GRID_SIZE + 0.6, 0.16, GRID_SIZE + 0.6);
+        const grassMat = new THREE.MeshStandardMaterial({ color: 0x3f8f47, roughness: 0.85 });
+        const grassMesh = new THREE.Mesh(grassGeo, grassMat);
+        grassMesh.position.y = -0.08;
+        grassMesh.receiveShadow = true;
+        gridGroup.add(grassMesh);
+
+        // Subtle checkerboard tile pattern
+        const tileGeo = new THREE.PlaneGeometry(TILE_SIZE * 0.96, TILE_SIZE * 0.96);
+        const darkMat = new THREE.MeshStandardMaterial({ color: 0x357d3d, roughness: 0.9 });
+        const lightMat = new THREE.MeshStandardMaterial({ color: 0x489f50, roughness: 0.9 });
+        for (let x = 0; x < GRID_SIZE; x++) {
+          for (let z = 0; z < GRID_SIZE; z++) {
+            const tile = new THREE.Mesh(tileGeo, (x + z) % 2 === 0 ? lightMat : darkMat);
+            tile.rotation.x = -Math.PI / 2;
+            const pos = gridToWorld(x, z);
+            tile.position.set(pos.x, 0.01, pos.z);
+            tile.receiveShadow = true;
+            gridGroup.add(tile);
+          }
+        }
+
+        // Invisible raycast plane (covers grid + outer deploy rim)
+        const rayGeo = new THREE.PlaneGeometry(GRID_SIZE + 4, GRID_SIZE + 4);
+        const rayMat = new THREE.MeshBasicMaterial({ visible: false });
+        groundPlane = new THREE.Mesh(rayGeo, rayMat);
+        groundPlane.rotation.x = -Math.PI / 2;
+        groundPlane.position.y = 0.02;
+        gridGroup.add(groundPlane);
+
+        // Outer green deployment border highlight (visible in attack mode)
+        const outerBorder = new THREE.RingGeometry(GRID_SIZE * 0.52, GRID_SIZE * 0.66, 4);
+        const borderMat = new THREE.MeshBasicMaterial({
+          color: 0x4ade80, side: THREE.DoubleSide, transparent: true, opacity: 0.25
+        });
+        deployRingMesh = new THREE.Mesh(outerBorder, borderMat);
+        deployRingMesh.rotation.x = -Math.PI / 2;
+        deployRingMesh.rotation.z = Math.PI / 4;
+        deployRingMesh.position.y = 0.025;
+        deployRingMesh.visible = false;
+        gridGroup.add(deployRingMesh);
+
+        // Hover placement tile indicator
+        const hlGeo = new THREE.PlaneGeometry(TILE_SIZE * 0.95, TILE_SIZE * 0.95);
+        const hlMat = new THREE.MeshBasicMaterial({ color: 0x22c55e, transparent: true, opacity: 0.55, side: THREE.DoubleSide });
+        hoverHighlight = new THREE.Mesh(hlGeo, hlMat);
+        hoverHighlight.rotation.x = -Math.PI / 2;
+        hoverHighlight.position.y = 0.04;
+        hoverHighlight.visible = false;
+        gridGroup.add(hoverHighlight);
+
+        // Decorative corner pine trees
+        const corners = [[-6.1, -6.1], [6.1, -6.1], [-6.1, 6.1], [6.1, 6.1], [-6.1, 0], [6.1, 0]];
+        corners.forEach(([tx, tz]) => {
+          const tree = new THREE.Group();
+          const trunk = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.1, 0.14, 0.45, 6),
+            new THREE.MeshStandardMaterial({ color: 0x78350f })
+          );
+          trunk.position.y = 0.22;
+          const foliage = new THREE.Mesh(
+            new THREE.ConeGeometry(0.42, 0.95, 6),
+            new THREE.MeshStandardMaterial({ color: 0x166534, roughness: 0.8 })
+          );
+          foliage.position.y = 0.8;
+          foliage.castShadow = true;
+          tree.add(trunk, foliage);
+          tree.position.set(tx, 0, tz);
+          gridGroup.add(tree);
+        });
+      }
+
+      // =========================================================================
+      // 5. PROCEDURAL 3D BUILDING & TROOP MODELS + HEALTH BARS
+      // =========================================================================
+      function createHealthBar(width) {
+        const group = new THREE.Group();
+        const bg = new THREE.Mesh(
+          new THREE.PlaneGeometry(width, 0.12),
+          new THREE.MeshBasicMaterial({ color: 0x0f172a, side: THREE.DoubleSide })
+        );
+        const fill = new THREE.Mesh(
+          new THREE.PlaneGeometry(width - 0.04, 0.08),
+          new THREE.MeshBasicMaterial({ color: 0x22c55e, side: THREE.DoubleSide })
+        );
+        fill.position.z = 0.01;
+        group.add(bg, fill);
+        group.userData.fill = fill;
+        group.userData.maxWidth = width - 0.04;
+        group.visible = false;
+        return group;
+      }
+
+      function updateHealthBar(bar, ratio) {
+        const r = Math.max(0, Math.min(1, ratio));
+        bar.visible = r < 0.999 && r > 0;
+        const fill = bar.userData.fill;
+        fill.scale.x = Math.max(0.001, r);
+        fill.position.x = -(1 - r) * (bar.userData.maxWidth / 2);
+        fill.material.color.setHex(r > 0.5 ? 0x22c55e : r > 0.25 ? 0xfacc15 : 0xef4444);
+      }
+
+      function createBuildingMesh(type, level) {
+        const group = new THREE.Group();
+        const lvScale = 1 + (level - 1) * 0.1;
+
+        if (type === 'townhall') {
+          const base = new THREE.Mesh(
+            new THREE.BoxGeometry(0.88, 0.72, 0.88),
+            new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.7 })
+          );
+          base.position.y = 0.36;
+          base.castShadow = true;
+          const roof = new THREE.Mesh(
+            new THREE.ConeGeometry(0.74, 0.62, 4),
+            new THREE.MeshStandardMaterial({ color: level >= 3 ? 0xb91c1c : 0xd97706, roughness: 0.5 })
+          );
+          roof.position.y = 1.02;
+          roof.rotation.y = Math.PI / 4;
+          roof.castShadow = true;
+          const spire = new THREE.Mesh(
+            new THREE.SphereGeometry(0.14, 10, 10),
+            new THREE.MeshStandardMaterial({ color: 0xfacc15, emissive: 0x854d0e, metalness: 0.5 })
+          );
+          spire.position.y = 1.38;
+          group.add(base, roof, spire);
+        } else if (type === 'goldmine') {
+          const shed = new THREE.Mesh(
+            new THREE.BoxGeometry(0.75, 0.48, 0.75),
+            new THREE.MeshStandardMaterial({ color: 0x92400e, roughness: 0.85 })
+          );
+          shed.position.y = 0.24;
+          shed.castShadow = true;
+          const ore = new THREE.Mesh(
+            new THREE.DodecahedronGeometry(0.28),
+            new THREE.MeshStandardMaterial({ color: 0xfacc15, emissive: 0x713f12, metalness: 0.6, roughness: 0.25 })
+          );
+          ore.position.set(0, 0.6, 0);
+          group.userData.spinPart = ore;
+          group.add(shed, ore);
+        } else if (type === 'collector') {
+          const base = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.36, 0.42, 0.25, 10),
+            new THREE.MeshStandardMaterial({ color: 0x475569 })
+          );
+          base.position.y = 0.125;
+          const tank = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.28, 0.28, 0.65, 12),
+            new THREE.MeshStandardMaterial({ color: 0xd946ef, emissive: 0x701a75, roughness: 0.2, metalness: 0.2 })
+          );
+          tank.position.y = 0.55;
+          tank.castShadow = true;
+          const cap = new THREE.Mesh(
+            new THREE.SphereGeometry(0.28, 10, 8),
+            new THREE.MeshStandardMaterial({ color: 0xf0abfc, emissive: 0x86198f })
+          );
+          cap.position.y = 0.88;
+          group.add(base, tank, cap);
+        } else if (type === 'cannon') {
+          const base = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.38, 0.44, 0.28, 8),
+            new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.8 })
+          );
+          base.position.y = 0.14;
+          const turret = new THREE.Group();
+          turret.position.y = 0.36;
+          const barrel = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.14, 0.2, 0.72, 10),
+            new THREE.MeshStandardMaterial({ color: level >= 2 ? 0x1e293b : 0x334155, metalness: 0.7, roughness: 0.3 })
+          );
+          barrel.rotation.x = Math.PI / 2;
+          barrel.position.z = 0.16;
+          barrel.castShadow = true;
+          turret.add(barrel);
+          group.userData.turret = turret;
+          group.add(base, turret);
+        } else if (type === 'archer_tower') {
+          const tower = new THREE.Mesh(
+            new THREE.BoxGeometry(0.54, 1.05, 0.54),
+            new THREE.MeshStandardMaterial({ color: 0x92400e, roughness: 0.85 })
+          );
+          tower.position.y = 0.52;
+          tower.castShadow = true;
+          const deck = new THREE.Mesh(
+            new THREE.BoxGeometry(0.7, 0.14, 0.7),
+            new THREE.MeshStandardMaterial({ color: 0xb45309 })
+          );
+          deck.position.y = 1.08;
+          const archer = new THREE.Mesh(
+            new THREE.ConeGeometry(0.16, 0.36, 6),
+            new THREE.MeshStandardMaterial({ color: 0xec4899 })
+          );
+          archer.position.y = 1.32;
+          group.userData.turret = archer;
+          group.add(tower, deck, archer);
+        } else if (type === 'wizard_tower') {
+          const spire = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.28, 0.42, 1.1, 8),
+            new THREE.MeshStandardMaterial({ color: 0x4c1d95, roughness: 0.6 })
+          );
+          spire.position.y = 0.55;
+          spire.castShadow = true;
+          const crystal = new THREE.Mesh(
+            new THREE.OctahedronGeometry(0.26),
+            new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0284c7, roughness: 0.15 })
+          );
+          crystal.position.y = 1.35;
+          group.userData.spinPart = crystal;
+          group.add(spire, crystal);
+        } else if (type === 'wall') {
+          const wall = new THREE.Mesh(
+            new THREE.BoxGeometry(0.92, 0.52, 0.92),
+            new THREE.MeshStandardMaterial({ color: level >= 2 ? 0x64748b : 0x94a3b8, roughness: 0.9 })
+          );
+          wall.position.y = 0.26;
+          wall.castShadow = true;
+          group.add(wall);
+        } else if (type === 'camp') {
+          const fire = new THREE.Mesh(
+            new THREE.ConeGeometry(0.22, 0.4, 6),
+            new THREE.MeshStandardMaterial({ color: 0xf97316, emissive: 0xc2410c })
+          );
+          fire.position.y = 0.2;
+          const tent = new THREE.Mesh(
+            new THREE.ConeGeometry(0.35, 0.45, 4),
+            new THREE.MeshStandardMaterial({ color: 0xdc2626 })
+          );
+          tent.position.set(-0.2, 0.22, -0.2);
+          group.add(fire, tent);
+        }
+
+        group.scale.setScalar(lvScale);
+        const hpBar = createHealthBar(0.9);
+        hpBar.position.y = 1.65;
+        group.add(hpBar);
+        group.userData.hpBar = hpBar;
+        return group;
+      }
+
+      function createTroopMesh(type, isEnemy) {
+        const def = TROOPS[type];
+        const group = new THREE.Group();
+        const col = isEnemy ? 0x22c55e : def.color;
+
+        if (type === 'dragon') {
+          const body = new THREE.Mesh(
+            new THREE.ConeGeometry(0.24, 0.72, 6),
+            new THREE.MeshStandardMaterial({ color: col, emissive: 0x7f1d1d, roughness: 0.4 })
+          );
+          body.rotation.x = Math.PI / 2;
+          const wingGeo = new THREE.BoxGeometry(0.95, 0.05, 0.34);
+          const wings = new THREE.Mesh(wingGeo, new THREE.MeshStandardMaterial({ color: 0xf97316 }));
+          wings.position.y = 0.06;
+          group.userData.wings = wings;
+          group.add(body, wings);
+        } else {
+          const scale = type === 'giant' ? 1.45 : type === 'wallbreaker' ? 0.85 : 1.0;
+          const body = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.14 * scale, 0.18 * scale, 0.38 * scale, 8),
+            new THREE.MeshStandardMaterial({ color: col, roughness: 0.6 })
+          );
+          body.position.y = 0.19 * scale;
+          body.castShadow = true;
+          const head = new THREE.Mesh(
+            new THREE.SphereGeometry(0.13 * scale, 8, 8),
+            new THREE.MeshStandardMaterial({ color: isEnemy ? 0x4ade80 : 0xfde68a })
+          );
+          head.position.y = 0.46 * scale;
+          group.add(body, head);
+        }
+
+        const hpBar = createHealthBar(0.55);
+        hpBar.position.y = type === 'dragon' ? 0.6 : type === 'giant' ? 1.0 : 0.78;
+        group.add(hpBar);
+        group.userData.hpBar = hpBar;
+        return group;
+      }
+
+      // =========================================================================
+      // 6. SCENE POPULATION & MODE SWITCHING
+      // =========================================================================
+      function clearEntities() {
+        while (entitiesGroup.children.length > 0) entitiesGroup.remove(entitiesGroup.children[0]);
+        while (fxGroup.children.length > 0) fxGroup.remove(fxGroup.children[0]);
+        activeBuildings = [];
+        activeTroops = [];
+        activeProjectiles = [];
+        activeParticles = [];
+        activeSpells = [];
+      }
+
+      function spawnBuildingInstance(data, isPlayerOwned) {
+        const def = BUILDINGS[data.type];
+        const maxHp = Math.round(def.hp * (1 + (data.level - 1) * 0.35));
+        const mesh = createBuildingMesh(data.type, data.level);
+        const pos = gridToWorld(data.gx, data.gz);
+        mesh.position.copy(pos);
+        entitiesGroup.add(mesh);
+
+        const obj = {
+          id: Math.random().toString(36).slice(2),
+          type: data.type,
+          gx: data.gx,
+          gz: data.gz,
+          level: data.level,
+          hp: maxHp,
+          maxHp: maxHp,
+          dps: Math.round((def.dps || 0) * (1 + (data.level - 1) * 0.3)),
+          range: def.range || 0,
+          fireRate: def.fireRate || 1,
+          cooldown: 0,
+          isDefense: !!def.isDefense,
+          isWall: !!def.isWall,
+          targetsAir: !!def.targetsAir,
+          splash: def.splash || 0,
+          isPlayerOwned,
+          mesh,
+          sourceRef: data,
+          destroyed: false
+        };
+        mesh.userData.building = obj;
+        activeBuildings.push(obj);
+        return obj;
+      }
+
+      function enterVillageMode() {
+        state.gameMode = 'village';
+        battleState.active = false;
+        state.selectedBuildType = null;
+        state.selectedBuildingObj = null;
+        deployRingMesh.visible = false;
+        hoverHighlight.visible = false;
+
+        clearEntities();
+        state.village.forEach(b => spawnBuildingInstance(b, true));
+
+        document.getElementById('battleHud').classList.add('hidden');
+        document.getElementById('attackInfoRow').classList.add('hidden');
+        document.getElementById('villageActionRow').classList.remove('hidden');
+        document.getElementById('resultModal').classList.add('hidden');
+        closeInspector();
+
+        renderCardTray();
+        updateResourceHUD();
+      }
+
+      function startAttackRaid(stageIdx) {
+        if (typeof stageIdx === 'number') {
+          state.stageIndex = stageIdx % CAMPAIGN_BASES.length;
+        }
+        const base = CAMPAIGN_BASES[state.stageIndex];
+        state.gameMode = 'attack';
+        state.selectedBuildType = null;
+        state.selectedTroopType = 'barbarian';
+        closeInspector();
+        deployRingMesh.visible = true;
+        hoverHighlight.visible = false;
+
+        clearEntities();
+        base.buildings.forEach(b => spawnBuildingInstance({ ...b }, false));
+
+        const nonWallCount = activeBuildings.filter(b => !b.isWall).length;
+        battleState = {
+          active: true,
+          timer: 120,
+          totalBuildings: Math.max(1, nonWallCount),
+          destroyedCount: 0,
+          thDestroyed: false,
+          stars: 0,
+          lootGold: 0,
+          lootElixir: 0,
+          baseRewardGold: base.rewardGold,
+          baseRewardElixir: base.rewardElixir,
+          baseRewardTrophies: base.rewardTrophies,
+          waveSpawnQueue: [],
+          waveSpawnTimer: 0
+        };
+
+        document.getElementById('battleTitleLabel').textContent = 'RAID';
+        document.getElementById('enemyBaseName').textContent = base.name;
+        document.getElementById('villageActionRow').classList.add('hidden');
+        document.getElementById('attackInfoRow').classList.remove('hidden');
+        document.getElementById('battleHud').classList.remove('hidden');
+        document.getElementById('resultModal').classList.add('hidden');
+
+        updateBattleHUD();
+        renderCardTray();
+        AudioFX.play('build');
+        showToast('Tap the glowing green outer ring to deploy troops!');
+      }
+
+      function startDefenseWave() {
+        state.gameMode = 'defend';
+        state.selectedBuildType = null;
+        closeInspector();
+        deployRingMesh.visible = false;
+        hoverHighlight.visible = false;
+
+        clearEntities();
+        state.village.forEach(b => spawnBuildingInstance({ ...b }, true));
+
+        const nonWallCount = activeBuildings.filter(b => !b.isWall).length;
+        const queue = [];
+        const waveSize = 10 + state.stageIndex * 4;
+        for (let i = 0; i < waveSize; i++) {
+          const r = Math.random();
+          const t = r < 0.45 ? 'barbarian' : r < 0.75 ? 'archer' : r < 0.92 ? 'giant' : 'dragon';
+          queue.push(t);
+        }
+
+        battleState = {
+          active: true,
+          timer: 65,
+          totalBuildings: Math.max(1, nonWallCount),
+          destroyedCount: 0,
+          thDestroyed: false,
+          stars: 0,
+          lootGold: 0,
+          lootElixir: 0,
+          baseRewardGold: 350 + state.stageIndex * 120,
+          baseRewardElixir: 350 + state.stageIndex * 120,
+          baseRewardTrophies: 20,
+          waveSpawnQueue: queue,
+          waveSpawnTimer: 0.8
+        };
+
+        document.getElementById('battleTitleLabel').textContent = 'DEFENSE';
+        document.getElementById('villageActionRow').classList.add('hidden');
+        document.getElementById('attackInfoRow').classList.add('hidden');
+        document.getElementById('battleHud').classList.remove('hidden');
+        document.getElementById('resultModal').classList.add('hidden');
+        document.getElementById('cardTray').innerHTML =
+          '<div class="w-full text-center text-xs sm:text-sm font-bold text-sky-300 py-2">🛡️ Defending your village! Watch your cannons &amp; towers hold the line.</div>';
+
+        updateBattleHUD();
+        AudioFX.play('cannon');
+        showToast('Incoming goblin raid! Your defenses are firing automatically.');
+      }
+
+      // =========================================================================
+      // 7. COMBAT SIMULATION & PARTICLES
+      // =========================================================================
+      function spawnTroop(type, worldPos, isEnemy) {
+        const def = TROOPS[type];
+        if (!isEnemy) {
+          if (state.elixir < def.costElixir) {
+            AudioFX.play('error');
+            showToast('Not enough Elixir! (' + def.costElixir + ' needed)');
+            return false;
+          }
+          state.elixir -= def.costElixir;
+          updateResourceHUD();
+        }
+
+        if (def.isSpell) {
+          const ring = new THREE.Mesh(
+            new THREE.RingGeometry(0.2, def.radius, 28),
+            new THREE.MeshBasicMaterial({ color: 0xfde047, side: THREE.DoubleSide, transparent: true, opacity: 0.42 })
+          );
+          ring.rotation.x = -Math.PI / 2;
+          ring.position.set(worldPos.x, 0.06, worldPos.z);
+          fxGroup.add(ring);
+          activeSpells.push({
+            mesh: ring, pos: worldPos.clone(), radius: def.radius,
+            remaining: def.duration, healPerSec: def.healPerSec
+          });
+          spawnParticles(worldPos, 0xfde047, 14);
+          AudioFX.play('heal');
+          return true;
+        }
+
+        const mesh = createTroopMesh(type, isEnemy);
+        const y = def.flying ? 1.55 : 0.02;
+        mesh.position.set(worldPos.x, y, worldPos.z);
+        entitiesGroup.add(mesh);
+
+        activeTroops.push({
+          type,
+          isEnemy,
+          hp: def.hp,
+          maxHp: def.hp,
+          dps: def.dps,
+          speed: def.speed,
+          range: def.range,
+          flying: !!def.flying,
+          favorite: def.favorite,
+          suicide: !!def.suicide,
+          splash: def.splash || 0,
+          attackCooldown: 0,
+          mesh,
+          dead: false
+        });
+        spawnParticles(new THREE.Vector3(worldPos.x, y + 0.2, worldPos.z), def.color, 8);
+        AudioFX.play('deploy');
+        return true;
+      }
+
+      function spawnProjectile(from, to, color, targetObj, damage, splash, sound) {
+        const geo = new THREE.SphereGeometry(splash ? 0.16 : 0.1, 8, 8);
+        const mat = new THREE.MeshBasicMaterial({ color });
+        const mesh = new THREE.Mesh(geo, mat);
+        mesh.position.copy(from);
+        fxGroup.add(mesh);
+        activeProjectiles.push({
+          mesh,
+          start: from.clone(),
+          end: to.clone(),
+          t: 0,
+          speed: 3.4,
+          targetObj,
+          damage,
+          splash,
+          color
+        });
+        if (sound) AudioFX.play(sound);
+      }
+
+      function spawnParticles(pos, color, count) {
+        for (let i = 0; i < count; i++) {
+          const p = new THREE.Mesh(
+            new THREE.BoxGeometry(0.11, 0.11, 0.11),
+            new THREE.MeshBasicMaterial({ color })
+          );
+          p.position.copy(pos);
+          fxGroup.add(p);
+          activeParticles.push({
+            mesh: p,
+            vel: new THREE.Vector3(
+              (Math.random() - 0.5) * 3.4,
+              1.6 + Math.random() * 2.4,
+              (Math.random() - 0.5) * 3.4
+            ),
+            life: 0.45 + Math.random() * 0.35
+          });
+        }
+      }
+
+      function damageBuilding(b, amount) {
+        if (b.destroyed) return;
+        b.hp -= amount;
+        updateHealthBar(b.mesh.userData.hpBar, b.hp / b.maxHp);
+        if (b.hp <= 0) {
+          b.destroyed = true;
+          b.hp = 0;
+          entitiesGroup.remove(b.mesh);
+          spawnParticles(b.mesh.position.clone().add(new THREE.Vector3(0, 0.4, 0)), 0xf97316, 16);
+          AudioFX.play('explode');
+
+          if (!b.isWall) {
+            battleState.destroyedCount++;
+            if (b.type === 'townhall') battleState.thDestroyed = true;
+            if (state.gameMode === 'attack') {
+              const share = 1 / battleState.totalBuildings;
+              const g = Math.round(battleState.baseRewardGold * share);
+              const e = Math.round(battleState.baseRewardElixir * share);
+              battleState.lootGold += g;
+              battleState.lootElixir += e;
+              state.gold += g;
+              state.elixir += e;
+              updateResourceHUD();
+            }
+            recalcBattleStars();
+          }
+        }
+      }
+
+      function recalcBattleStars() {
+        const pct = Math.min(100, Math.round((battleState.destroyedCount / battleState.totalBuildings) * 100));
+        let stars = 0;
+        if (pct >= 50) stars++;
+        if (battleState.thDestroyed) stars++;
+        if (pct >= 100) stars = 3;
+        if (stars > battleState.stars && state.gameMode === 'attack') {
+          AudioFX.play('coin');
+        }
+        battleState.stars = stars;
+        updateBattleHUD();
+
+        if (pct >= 100) {
+          finishBattle();
+        }
+      }
+
+      function finishBattle() {
+        if (!battleState.active) return;
+        battleState.active = false;
+
+        const pct = Math.min(100, Math.round((battleState.destroyedCount / battleState.totalBuildings) * 100));
+        let won = false;
+        let trophyDelta = 0;
+        let bonusGold = 0, bonusElixir = 0;
+
+        if (state.gameMode === 'attack') {
+          won = battleState.stars >= 1;
+          trophyDelta = won ? Math.round(battleState.baseRewardTrophies * (battleState.stars / 3)) : -6;
+          if (won && state.stageIndex < CAMPAIGN_BASES.length - 1) {
+            state.stageIndex++;
+          }
+        } else {
+          // Defense mode: win if Town Hall survived or < 50% destroyed
+          won = !battleState.thDestroyed && pct < 50;
+          if (won) {
+            bonusGold = battleState.baseRewardGold;
+            bonusElixir = battleState.baseRewardElixir;
+            state.gold += bonusGold;
+            state.elixir += bonusElixir;
+            battleState.lootGold = bonusGold;
+            battleState.lootElixir = bonusElixir;
+            trophyDelta = battleState.baseRewardTrophies;
+          } else {
+            trophyDelta = -8;
+          }
+        }
+
+        state.trophies = Math.max(0, state.trophies + trophyDelta);
+        saveGame();
+        updateResourceHUD();
+
+        document.getElementById('resultBadge').textContent = won ? 'VICTORY!' : 'DEFEAT';
+        document.getElementById('resultBadge').className = 'text-xs font-black uppercase tracking-widest mb-1 ' + (won ? 'text-emerald-300' : 'text-rose-400');
+        document.getElementById('resultTitle').textContent = state.gameMode === 'attack'
+          ? (pct + '% Destruction')
+          : (won ? 'Village Defended!' : 'Village Breached (' + pct + '%)');
+
+        const starsCount = state.gameMode === 'attack' ? battleState.stars : (won ? 3 : 0);
+        document.getElementById('resultStars').textContent = '⭐'.repeat(starsCount) + '☆'.repeat(3 - starsCount);
+        document.getElementById('resGold').textContent = '+' + battleState.lootGold;
+        document.getElementById('resElixir').textContent = '+' + battleState.lootElixir;
+        document.getElementById('resTrophies').textContent = (trophyDelta >= 0 ? '+' : '') + trophyDelta;
+        document.getElementById('raidAgainBtn').textContent = state.gameMode === 'attack' ? 'Next Raid' : 'Defend Again';
+        document.getElementById('resultModal').classList.remove('hidden');
+
+        if (won) AudioFX.play('victory');
+      }
+
+      function updateBattle(dt) {
+        if (!battleState.active) return;
+
+        battleState.timer -= dt;
+        if (battleState.timer <= 0) {
+          battleState.timer = 0;
+          finishBattle();
+          return;
+        }
+        updateBattleHUD();
+
+        // Defense wave spawner
+        if (state.gameMode === 'defend' && battleState.waveSpawnQueue.length > 0) {
+          battleState.waveSpawnTimer -= dt;
+          if (battleState.waveSpawnTimer <= 0) {
+            const nextType = battleState.waveSpawnQueue.shift();
+            const side = Math.floor(Math.random() * 4);
+            const offset = (Math.random() - 0.5) * GRID_SIZE;
+            const edge = GRID_SIZE / 2 + 0.8;
+            const pos = side === 0 ? new THREE.Vector3(offset, 0, -edge)
+              : side === 1 ? new THREE.Vector3(offset, 0, edge)
+              : side === 2 ? new THREE.Vector3(-edge, 0, offset)
+              : new THREE.Vector3(edge, 0, offset);
+            spawnTroop(nextType, pos, true);
+            battleState.waveSpawnTimer = 1.45;
+          }
+        }
+
+        // Active Heal Spells
+        for (let i = activeSpells.length - 1; i >= 0; i--) {
+          const sp = activeSpells[i];
+          sp.remaining -= dt;
+          sp.mesh.rotation.z += dt * 1.4;
+          activeTroops.forEach(tr => {
+            if (!tr.dead && !tr.isEnemy) {
+              const dist = Math.hypot(tr.mesh.position.x - sp.pos.x, tr.mesh.position.z - sp.pos.z);
+              if (dist <= sp.radius && tr.hp < tr.maxHp) {
+                tr.hp = Math.min(tr.maxHp, tr.hp + sp.healPerSec * dt);
+                updateHealthBar(tr.mesh.userData.hpBar, tr.hp / tr.maxHp);
+              }
+            }
+          });
+          if (sp.remaining <= 0) {
+            fxGroup.remove(sp.mesh);
+            activeSpells.splice(i, 1);
+          }
+        }
+
+        // Troops AI
+        const livingBuildings = activeBuildings.filter(b => !b.destroyed);
+        for (let i = activeTroops.length - 1; i >= 0; i--) {
+          const tr = activeTroops[i];
+          if (tr.dead) { activeTroops.splice(i, 1); continue; }
+
+          if (tr.mesh.userData.wings) {
+            tr.mesh.userData.wings.rotation.z = Math.sin(performance.now() * 0.015 + i) * 0.35;
+          }
+
+          if (livingBuildings.length === 0) continue;
+
+          // Pick target
+          let candidates = livingBuildings;
+          if (tr.favorite === 'defense') {
+            const defs = livingBuildings.filter(b => b.isDefense);
+            if (defs.length > 0) candidates = defs;
+          } else if (tr.favorite === 'wall') {
+            const walls = livingBuildings.filter(b => b.isWall);
+            if (walls.length > 0) candidates = walls;
+          } else {
+            const nonWalls = livingBuildings.filter(b => !b.isWall);
+            if (nonWalls.length > 0 && tr.flying) candidates = nonWalls;
+          }
+
+          let target = null, bestD = Infinity;
+          for (const b of candidates) {
+            const d = Math.hypot(b.mesh.position.x - tr.mesh.position.x, b.mesh.position.z - tr.mesh.position.z);
+            if (d < bestD) { bestD = d; target = b; }
+          }
+          if (!target) continue;
+
+          const dx = target.mesh.position.x - tr.mesh.position.x;
+          const dz = target.mesh.position.z - tr.mesh.position.z;
+          tr.mesh.rotation.y = Math.atan2(dx, dz);
+
+          if (bestD > tr.range) {
+            const step = tr.speed * dt;
+            tr.mesh.position.x += (dx / bestD) * step;
+            tr.mesh.position.z += (dz / bestD) * step;
+            if (!tr.flying) {
+              tr.mesh.position.y = 0.02 + Math.abs(Math.sin(performance.now() * 0.014 + i)) * 0.1;
+            }
+          } else {
+            tr.attackCooldown -= dt;
+            if (tr.attackCooldown <= 0) {
+              tr.attackCooldown = 0.85;
+              if (tr.suicide) {
+                activeBuildings.forEach(b => {
+                  if (!b.destroyed) {
+                    const sd = Math.hypot(b.mesh.position.x - target.mesh.position.x, b.mesh.position.z - target.mesh.position.z);
+                    if (sd <= tr.splash) damageBuilding(b, b.isWall ? tr.dps * 3 : tr.dps);
+                  }
+                });
+                tr.dead = true;
+                entitiesGroup.remove(tr.mesh);
+                spawnParticles(tr.mesh.position.clone(), 0xfef08a, 16);
+                AudioFX.play('explode');
+              } else if (tr.range > 1.2) {
+                const start = tr.mesh.position.clone().add(new THREE.Vector3(0, 0.35, 0));
+                const end = target.mesh.position.clone().add(new THREE.Vector3(0, 0.45, 0));
+                spawnProjectile(start, end, tr.type === 'dragon' ? 0xf97316 : 0xf472b6, target, tr.dps * 0.85, tr.splash, tr.type === 'dragon' ? 'wizard' : 'arrow');
+              } else {
+                damageBuilding(target, tr.dps * 0.85);
+                spawnParticles(target.mesh.position.clone().add(new THREE.Vector3(0, 0.4, 0)), 0xfde047, 4);
+              }
+            }
+          }
+        }
+
+        // Defenses AI
+        for (const b of livingBuildings) {
+          if (!b.isDefense) continue;
+          b.cooldown -= dt;
+          if (b.cooldown > 0) continue;
+
+          let target = null, bestD = b.range;
+          for (const tr of activeTroops) {
+            if (tr.dead) continue;
+            if (tr.flying && !b.targetsAir) continue;
+            const d = Math.hypot(tr.mesh.position.x - b.mesh.position.x, tr.mesh.position.z - b.mesh.position.z);
+            if (d <= bestD) { bestD = d; target = tr; }
+          }
+          if (target) {
+            b.cooldown = b.fireRate;
+            if (b.mesh.userData.turret) {
+              b.mesh.userData.turret.rotation.y = Math.atan2(
+                target.mesh.position.x - b.mesh.position.x,
+                target.mesh.position.z - b.mesh.position.z
+              );
+            }
+            const from = b.mesh.position.clone().add(new THREE.Vector3(0, b.type === 'cannon' ? 0.5 : 1.35, 0));
+            const to = target.mesh.position.clone().add(new THREE.Vector3(0, 0.35, 0));
+            const pCol = b.type === 'cannon' ? 0x1e293b : b.type === 'wizard_tower' ? 0x38bdf8 : 0xfef08a;
+            const sfx = b.type === 'cannon' ? 'cannon' : b.type === 'wizard_tower' ? 'wizard' : 'arrow';
+            spawnProjectile(from, to, pCol, target, b.dps * b.fireRate, b.splash, sfx);
+          }
+        }
+
+        // Defense wave win check (all enemy waves spawned & cleared)
+        if (state.gameMode === 'defend' && battleState.waveSpawnQueue.length === 0 && activeTroops.every(t => t.dead)) {
+          finishBattle();
+        }
+      }
+
+      function updateProjectilesAndParticles(dt) {
+        for (let i = activeProjectiles.length - 1; i >= 0; i--) {
+          const pr = activeProjectiles[i];
+          pr.t += dt * pr.speed;
+          if (pr.t >= 1) {
+            fxGroup.remove(pr.mesh);
+            activeProjectiles.splice(i, 1);
+
+            if (pr.targetObj) {
+              if (pr.targetObj.hasOwnProperty('destroyed')) {
+                // Target is a building
+                if (pr.splash > 0) {
+                  activeBuildings.forEach(b => {
+                    if (!b.destroyed && b.mesh.position.distanceTo(pr.end) <= pr.splash) {
+                      damageBuilding(b, pr.damage);
+                    }
+                  });
+                } else {
+                  damageBuilding(pr.targetObj, pr.damage);
+                }
+              } else {
+                // Target is a troop
+                const hitTroop = (tr) => {
+                  if (tr.dead) return;
+                  tr.hp -= pr.damage;
+                  updateHealthBar(tr.mesh.userData.hpBar, tr.hp / tr.maxHp);
+                  if (tr.hp <= 0) {
+                    tr.dead = true;
+                    entitiesGroup.remove(tr.mesh);
+                    spawnParticles(tr.mesh.position.clone(), 0xef4444, 10);
+                  }
+                };
+                if (pr.splash > 0) {
+                  activeTroops.forEach(tr => {
+                    if (!tr.dead && Math.hypot(tr.mesh.position.x - pr.end.x, tr.mesh.position.z - pr.end.z) <= pr.splash) {
+                      hitTroop(tr);
+                    }
+                  });
+                } else {
+                  hitTroop(pr.targetObj);
+                }
+              }
+            }
+            spawnParticles(pr.end, pr.color, 5);
+          } else {
+            pr.mesh.position.lerpVectors(pr.start, pr.end, pr.t);
+            pr.mesh.position.y += Math.sin(pr.t * Math.PI) * 0.9;
+          }
+        }
+
+        for (let i = activeParticles.length - 1; i >= 0; i--) {
+          const p = activeParticles[i];
+          p.life -= dt;
+          if (p.life <= 0) {
+            fxGroup.remove(p.mesh);
+            activeParticles.splice(i, 1);
+          } else {
+            p.vel.y -= 7.5 * dt;
+            p.mesh.position.addScaledVector(p.vel, dt);
+            p.mesh.scale.setScalar(Math.max(0.01, p.life * 1.4));
+          }
+        }
+      }
+
+      // =========================================================================
+      // 8. AR CAMERA, VR SPLIT-SCREEN & MOBILE GYROSCOPE
+      // =========================================================================
+      async function enableCameraStream() {
+        const video = document.getElementById('cameraFeed');
+        if (arStream) {
+          video.style.display = 'block';
+          setBackdrop3D(false);
+          return true;
+        }
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          showToast('Camera API unavailable here — using 3D tabletop backdrop.');
+          return false;
+        }
+        try {
+          arStream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+            audio: false
+          });
+          video.srcObject = arStream;
+          await video.play();
+          video.style.display = 'block';
+          setBackdrop3D(false);
+          showToast('Mobile Camera AR Active! Point at a flat surface.');
+          return true;
+        } catch (err) {
+          showToast('Camera permission denied or no webcam — staying in 3D view.');
+          return false;
+        }
+      }
+
+      function disableCameraStream() {
+        const video = document.getElementById('cameraFeed');
+        video.style.display = 'none';
+        setBackdrop3D(true);
+      }
+
+      async function setViewMode(mode) {
+        state.viewMode = mode;
+        const btn3d = document.getElementById('mode3dBtn');
+        const btnAr = document.getElementById('modeArBtn');
+        const btnVr = document.getElementById('modeVrBtn');
+        [btn3d, btnAr, btnVr].forEach(b => {
+          b.className = 'clash-btn px-2 py-1 rounded-lg text-[11px] sm:text-xs font-bold text-slate-200 hover:bg-white/10';
+        });
+        const activeBtn = mode === '3d' ? btn3d : mode === 'ar' ? btnAr : btnVr;
+        activeBtn.className = 'clash-btn px-2 py-1 rounded-lg text-[11px] sm:text-xs font-bold bg-amber-500 text-slate-950';
+
+        document.getElementById('vrOverlay').style.display = mode === 'vr' ? 'block' : 'none';
+        document.getElementById('arControlsBar').classList.toggle('hidden', mode === '3d');
+
+        if (mode === 'ar' || mode === 'vr') {
+          await enableCameraStream();
+        } else {
+          disableCameraStream();
+          worldRoot.scale.setScalar(1);
+        }
+        handleResize();
+      }
+
+      async function toggleGyro() {
+        if (!state.gyroEnabled) {
+          if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+            try {
+              const perm = await DeviceOrientationEvent.requestPermission();
+              if (perm !== 'granted') {
+                showToast('Gyroscope permission declined.');
+                return;
+              }
+            } catch (e) {
+              showToast('Gyroscope unavailable on this device.');
+              return;
+            }
+          }
+          state.gyroEnabled = true;
+          gyroBaseAlpha = null;
+          gyroBaseBeta = null;
+          document.getElementById('gyroBtn').textContent = 'Gyro: On';
+          document.getElementById('gyroBtn').classList.add('border-amber-400/60', 'text-amber-300');
+          showToast('Gyro Look active! Tilt your phone to look around the village.');
+        } else {
+          state.gyroEnabled = false;
+          document.getElementById('gyroBtn').textContent = 'Gyro: Off';
+          document.getElementById('gyroBtn').classList.remove('border-amber-400/60', 'text-amber-300');
+        }
+      }
+
+      window.addEventListener('deviceorientation', (e) => {
+        if (!state.gyroEnabled || e.alpha === null || e.beta === null) return;
+        if (gyroBaseAlpha === null) {
+          gyroBaseAlpha = e.alpha;
+          gyroBaseBeta = e.beta;
+        }
+        const dAlpha = ((e.alpha - gyroBaseAlpha) * Math.PI) / 180;
+        const dBeta = ((e.beta - gyroBaseBeta) * Math.PI) / 180;
+        camYaw = 0.65 - dAlpha * 0.9;
+        camPitch = Math.max(0.28, Math.min(1.38, 0.78 + dBeta * 0.65));
+      });
+
+      function updateCameras() {
+        const x = camTarget.x + camDist * Math.cos(camPitch) * Math.sin(camYaw);
+        const y = camTarget.y + camDist * Math.sin(camPitch);
+        const z = camTarget.z + camDist * Math.cos(camPitch) * Math.cos(camYaw);
+
+        mainCamera.position.set(x, y, z);
+        mainCamera.lookAt(camTarget);
+
+        // Stereoscopic IPD offset for VR Cardboard mode
+        const ipd = 0.34;
+        const rightVec = new THREE.Vector3(1, 0, 0).applyQuaternion(mainCamera.quaternion);
+        leftCamera.position.copy(mainCamera.position).addScaledVector(rightVec, -ipd * 0.5);
+        leftCamera.lookAt(camTarget);
+        rightCamera.position.copy(mainCamera.position).addScaledVector(rightVec, ipd * 0.5);
+        rightCamera.lookAt(camTarget);
+      }
+
+      // =========================================================================
+      // 9. TOUCH / MOUSE ORBIT, PINCH ZOOM, & RAYCAST INTERACTION
+      // =========================================================================
+      let isDragging = false;
+      let dragMoved = false;
+      let lastX = 0, lastY = 0;
+      let pinchDist = 0;
+
+      function getNDC(clientX, clientY) {
+        const rect = renderer.domElement.getBoundingClientRect();
+        if (state.viewMode === 'vr') {
+          // Gaze-center aim in VR split mode
+          return new THREE.Vector2(0, 0);
+        }
+        return new THREE.Vector2(
+          ((clientX - rect.left) / rect.width) * 2 - 1,
+          -((clientY - rect.top) / rect.height) * 2 + 1
+        );
+      }
+
+      function raycastGround(ndc) {
+        raycaster.setFromCamera(ndc, mainCamera);
+        const hits = raycaster.intersectObject(groundPlane);
+        return hits.length > 0 ? hits[0].point : null;
+      }
+
+      function handleTapAt(clientX, clientY) {
+        AudioFX.init();
+        const ndc = getNDC(clientX, clientY);
+        const pt = raycastGround(ndc);
+        if (!pt) return;
+
+        // Convert world hit into worldRoot local space (handles AR scaling)
+        const localPt = worldRoot.worldToLocal(pt.clone());
+
+        if (state.gameMode === 'village') {
+          const { gx, gz } = worldToGrid(localPt.x, localPt.z);
+          if (gx < 0 || gx >= GRID_SIZE || gz < 0 || gz >= GRID_SIZE) return;
+
+          if (state.selectedBuildType) {
+            placeBuildingOnGrid(state.selectedBuildType, gx, gz);
+          } else {
+            const existing = activeBuildings.find(b => b.gx === gx && b.gz === gz && !b.destroyed);
+            if (existing) {
+              if ((existing.type === 'goldmine' && state.pendingGold >= 5) ||
+                  (existing.type === 'collector' && state.pendingElixir >= 5)) {
+                collectPendingLoot(clientX, clientY);
+              }
+              openInspector(existing);
+            } else {
+              closeInspector();
+            }
+          }
+        } else if (state.gameMode === 'attack' && battleState.active) {
+          const def = TROOPS[state.selectedTroopType];
+          const inCore = Math.abs(localPt.x) < GRID_SIZE * 0.44 && Math.abs(localPt.z) < GRID_SIZE * 0.44;
+          if (!def.isSpell && inCore) {
+            AudioFX.play('error');
+            showToast('Deploy troops on the outer green perimeter!');
+            return;
+          }
+          spawnTroop(state.selectedTroopType, localPt, false);
+        }
+      }
+
+      function placeBuildingOnGrid(type, gx, gz) {
+        const def = BUILDINGS[type];
+        const occupied = state.village.some(b => b.gx === gx && b.gz === gz);
+        if (occupied) {
+          AudioFX.play('error');
+          showToast('Tile already occupied!');
+          return;
+        }
+        const count = state.village.filter(b => b.type === type).length;
+        if (count >= def.maxCount) {
+          AudioFX.play('error');
+          showToast('Max ' + def.name + 's reached (' + def.maxCount + ')!');
+          return;
+        }
+        if (state.gold < def.costGold || state.elixir < def.costElixir) {
+          AudioFX.play('error');
+          showToast('Not enough resources for ' + def.name + '!');
+          return;
+        }
+
+        state.gold -= def.costGold;
+        state.elixir -= def.costElixir;
+        const entry = { type, gx, gz, level: 1 };
+        state.village.push(entry);
+        const obj = spawnBuildingInstance(entry, true);
+        spawnParticles(obj.mesh.position.clone().add(new THREE.Vector3(0, 0.3, 0)), def.color, 10);
+        AudioFX.play('build');
+        saveGame();
+        updateResourceHUD();
+        renderCardTray();
+      }
+
+      function setupInputListeners() {
+        const el = renderer.domElement;
+
+        el.addEventListener('pointerdown', (e) => {
+          isDragging = true;
+          dragMoved = false;
+          lastX = e.clientX;
+          lastY = e.clientY;
+        });
+
+        el.addEventListener('pointermove', (e) => {
+          if (isDragging) {
+            const dx = e.clientX - lastX;
+            const dy = e.clientY - lastY;
+            if (Math.hypot(dx, dy) > 5) dragMoved = true;
+            if (dragMoved && !state.gyroEnabled) {
+              camYaw -= dx * 0.007;
+              camPitch = Math.max(0.28, Math.min(1.38, camPitch + dy * 0.006));
+            }
+            lastX = e.clientX;
+            lastY = e.clientY;
+          } else if (state.gameMode === 'village' && state.selectedBuildType) {
+            const pt = raycastGround(getNDC(e.clientX, e.clientY));
+            if (pt) {
+              const localPt = worldRoot.worldToLocal(pt.clone());
+              const { gx, gz } = worldToGrid(localPt.x, localPt.z);
+              if (gx >= 0 && gx < GRID_SIZE && gz >= 0 && gz < GRID_SIZE) {
+                const wp = gridToWorld(gx, gz);
+                hoverHighlight.position.set(wp.x, 0.04, wp.z);
+                const occ = state.village.some(b => b.gx === gx && b.gz === gz);
+                hoverHighlight.material.color.setHex(occ ? 0xef4444 : 0x22c55e);
+                hoverHighlight.visible = true;
+              } else {
+                hoverHighlight.visible = false;
+              }
+            }
+          }
+        });
+
+        el.addEventListener('pointerup', (e) => {
+          if (!dragMoved) {
+            handleTapAt(e.clientX, e.clientY);
+          }
+          isDragging = false;
+        });
+
+        el.addEventListener('wheel', (e) => {
+          e.preventDefault();
+          camDist = Math.max(7.5, Math.min(26, camDist + e.deltaY * 0.012));
+        }, { passive: false });
+
+        // Mobile pinch-to-zoom
+        el.addEventListener('touchstart', (e) => {
+          if (e.touches.length === 2) {
+            pinchDist = Math.hypot(
+              e.touches[0].clientX - e.touches[1].clientX,
+              e.touches[0].clientY - e.touches[1].clientY
+            );
+          }
+        }, { passive: true });
+
+        el.addEventListener('touchmove', (e) => {
+          if (e.touches.length === 2) {
+            const d = Math.hypot(
+              e.touches[0].clientX - e.touches[1].clientX,
+              e.touches[0].clientY - e.touches[1].clientY
+            );
+            camDist = Math.max(7.5, Math.min(26, camDist - (d - pinchDist) * 0.035));
+            pinchDist = d;
+          }
+        }, { passive: true });
+
+        // Keyboard shortcuts (Space = VR gaze fire / orbit keys)
+        window.addEventListener('keydown', (e) => {
+          if (e.code === 'Space') {
+            e.preventDefault();
+            handleTapAt(window.innerWidth / 2, window.innerHeight / 2);
+          } else if (e.key === 'ArrowLeft') camYaw -= 0.12;
+          else if (e.key === 'ArrowRight') camYaw += 0.12;
+          else if (e.key === 'ArrowUp') camPitch = Math.min(1.38, camPitch + 0.08);
+          else if (e.key === 'ArrowDown') camPitch = Math.max(0.28, camPitch - 0.08);
+        });
+      }
+
+      // =========================================================================
+      // 10. UI RENDERING & INSPECTOR
+      // =========================================================================
+      function updateResourceHUD() {
+        document.getElementById('goldDisplay').textContent = Math.floor(state.gold);
+        document.getElementById('elixirDisplay').textContent = Math.floor(state.elixir);
+        document.getElementById('trophyDisplay').textContent = Math.floor(state.trophies);
+        const th = state.village.find(b => b.type === 'townhall');
+        document.getElementById('thLevelDisplay').textContent = th ? th.level : 1;
+        document.getElementById('stageDisplay').textContent = state.stageIndex + 1;
+
+        const pendingTotal = Math.floor(state.pendingGold + state.pendingElixir);
+        const collectBtn = document.getElementById('collectAllBtn');
+        if (state.gameMode === 'village' && pendingTotal >= 10) {
+          collectBtn.classList.remove('hidden');
+          document.getElementById('pendingLootDisplay').textContent = pendingTotal;
+        } else {
+          collectBtn.classList.add('hidden');
+        }
+      }
+
+      function updateBattleHUD() {
+        const mins = Math.floor(battleState.timer / 60);
+        const secs = Math.floor(battleState.timer % 60);
+        document.getElementById('battleTimer').textContent =
+          String(mins).padStart(2, '0') + ':' + String(secs).padStart(2, '0');
+        const pct = Math.min(100, Math.round((battleState.destroyedCount / Math.max(1, battleState.totalBuildings)) * 100));
+        document.getElementById('destructionPct').textContent = pct + '%';
+        document.getElementById('star1').style.opacity = battleState.stars >= 1 ? '1' : '0.25';
+        document.getElementById('star2').style.opacity = battleState.stars >= 2 ? '1' : '0.25';
+        document.getElementById('star3').style.opacity = battleState.stars >= 3 ? '1' : '0.25';
+      }
+
+      function renderCardTray() {
+        const tray = document.getElementById('cardTray');
+        tray.innerHTML = '';
+
+        if (state.gameMode === 'village') {
+          const order = ['goldmine', 'collector', 'cannon', 'archer_tower', 'wizard_tower', 'wall', 'camp'];
+          order.forEach(id => {
+            const b = BUILDINGS[id];
+            const count = state.village.filter(x => x.type === id).length;
+            const selected = state.selectedBuildType === id;
+            const costText = b.costGold > 0 ? (b.costGold + 'G') : (b.costElixir + 'E');
+            const costColor = b.costGold > 0 ? 'text-amber-300' : 'text-fuchsia-300';
+
+            const btn = document.createElement('button');
+            btn.className = 'clash-btn shrink-0 w-20 sm:w-24 rounded-xl p-2 bg-slate-900/85 border border-white/15 flex flex-col items-center gap-0.5 ' +
+              (selected ? 'clash-card-selected' : 'hover:bg-slate-800/90');
+            btn.innerHTML =
+              '<div class="text-xl leading-none">' + b.icon + '</div>' +
+              '<div class="text-[11px] font-bold text-white truncate w-full">' + b.name + '</div>' +
+              '<div class="text-[10px] font-extrabold ' + costColor + '">' + costText + ' <span class="text-slate-400">(' + count + '/' + b.maxCount + ')</span></div>';
+            btn.addEventListener('click', () => {
+              state.selectedBuildType = state.selectedBuildType === id ? null : id;
+              hoverHighlight.visible = false;
+              closeInspector();
+              renderCardTray();
+              if (state.selectedBuildType) showToast('Tap any open grass tile to place ' + b.name);
+            });
+            tray.appendChild(btn);
+          });
+        } else if (state.gameMode === 'attack') {
+          Object.values(TROOPS).forEach(tr => {
+            const selected = state.selectedTroopType === tr.id;
+            const btn = document.createElement('button');
+            btn.className = 'clash-btn shrink-0 w-20 sm:w-24 rounded-xl p-2 bg-slate-900/85 border border-white/15 flex flex-col items-center gap-0.5 ' +
+              (selected ? 'clash-card-selected' : 'hover:bg-slate-800/90');
+            btn.innerHTML =
+              '<div class="text-xl leading-none">' + tr.icon + '</div>' +
+              '<div class="text-[11px] font-bold text-white truncate w-full">' + tr.name + '</div>' +
+              '<div class="text-[10px] font-extrabold text-fuchsia-300">' + tr.costElixir + ' Elixir</div>';
+            btn.addEventListener('click', () => {
+              state.selectedTroopType = tr.id;
+              renderCardTray();
+            });
+            tray.appendChild(btn);
+          });
+        }
+      }
+
+      function openInspector(buildingObj) {
+        state.selectedBuildingObj = buildingObj;
+        const def = BUILDINGS[buildingObj.type];
+        const upgCost = Math.round((def.costGold || def.costElixir || 400) * buildingObj.level * 1.15);
+        const maxLv = 3;
+
+        document.getElementById('inspName').textContent = def.icon + ' ' + def.name + ' Lv.' + buildingObj.level;
+        document.getElementById('inspStats').textContent =
+          'HP ' + buildingObj.maxHp + (buildingObj.dps > 0 ? (' • DPS ' + buildingObj.dps) : '');
+
+        const upgBtn = document.getElementById('inspUpgradeBtn');
+        if (buildingObj.level >= maxLv) {
+          upgBtn.textContent = 'MAX LEVEL';
+          upgBtn.disabled = true;
+          upgBtn.classList.add('opacity-50');
+        } else {
+          upgBtn.textContent = 'Upgrade (' + upgCost + 'G)';
+          upgBtn.disabled = false;
+          upgBtn.classList.remove('opacity-50');
+        }
+
+        const remBtn = document.getElementById('inspRemoveBtn');
+        remBtn.classList.toggle('hidden', buildingObj.type === 'townhall');
+        document.getElementById('inspectorPanel').classList.remove('hidden');
+      }
+
+      function closeInspector() {
+        state.selectedBuildingObj = null;
+        document.getElementById('inspectorPanel').classList.add('hidden');
+      }
+
+      function collectPendingLoot(x, y) {
+        const g = Math.floor(state.pendingGold);
+        const e = Math.floor(state.pendingElixir);
+        if (g + e <= 0) return;
+        state.gold += g;
+        state.elixir += e;
+        state.pendingGold = 0;
+        state.pendingElixir = 0;
+        saveGame();
+        updateResourceHUD();
+        AudioFX.play('coin');
+        spawnFloatingText('+' + g + 'G  +' + e + 'E', x || window.innerWidth / 2, y || 90, '#4ade80');
+      }
+
+      function spawnFloatingText(text, x, y, color) {
+        const el = document.createElement('div');
+        el.className = 'float-text';
+        el.textContent = text;
+        el.style.left = x + 'px';
+        el.style.top = y + 'px';
+        el.style.color = color || '#facc15';
+        document.getElementById('floatLayer').appendChild(el);
+        setTimeout(() => el.remove(), 950);
+      }
+
+      let toastTimer = null;
+      function showToast(msg) {
+        const el = document.getElementById('toast');
+        el.textContent = msg;
+        el.style.opacity = '1';
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => { el.style.opacity = '0'; }, 2600);
+      }
+
+      // =========================================================================
+      // 11. MAIN ANIMATION LOOP & RESIZE
+      // =========================================================================
+      let lastTime = 0;
+      let prodAccum = 0;
+
+      function animate(now) {
+        requestAnimationFrame(animate);
+        const dt = Math.min(0.05, (now - lastTime) / 1000 || 0.016);
+        lastTime = now;
+
+        // Passive village production
+        if (state.gameMode === 'village') {
+          prodAccum += dt;
+          if (prodAccum >= 1.0) {
+            prodAccum -= 1.0;
+            let gRate = 0, eRate = 0;
+            state.village.forEach(b => {
+              if (b.type === 'goldmine') gRate += 6 * b.level;
+              if (b.type === 'collector') eRate += 6 * b.level;
+            });
+            state.pendingGold = Math.min(1200, state.pendingGold + gRate);
+            state.pendingElixir = Math.min(1200, state.pendingElixir + eRate);
+            updateResourceHUD();
+          }
+        }
+
+        // Spin crystals / gold ores & billboard health bars
+        activeBuildings.forEach(b => {
+          if (b.destroyed) return;
+          if (b.mesh.userData.spinPart) b.mesh.userData.spinPart.rotation.y += dt * 1.8;
+          if (b.mesh.userData.hpBar && b.mesh.userData.hpBar.visible) {
+            b.mesh.userData.hpBar.lookAt(mainCamera.position);
+          }
+        });
+        activeTroops.forEach(tr => {
+          if (!tr.dead && tr.mesh.userData.hpBar && tr.mesh.userData.hpBar.visible) {
+            tr.mesh.userData.hpBar.lookAt(mainCamera.position);
+          }
+        });
+
+        updateBattle(dt);
+        updateProjectilesAndParticles(dt);
+        updateCameras();
+
+        // Render (Single viewport or Stereoscopic VR Split-Screen)
+        const w = renderer.domElement.clientWidth;
+        const h = renderer.domElement.clientHeight;
+        if (state.viewMode === 'vr') {
+          renderer.setScissorTest(true);
+          const halfW = Math.floor(w / 2);
+
+          renderer.setViewport(0, 0, halfW, h);
+          renderer.setScissor(0, 0, halfW, h);
+          renderer.render(scene, leftCamera);
+
+          renderer.setViewport(halfW, 0, w - halfW, h);
+          renderer.setScissor(halfW, 0, w - halfW, h);
+          renderer.render(scene, rightCamera);
+
+          renderer.setScissorTest(false);
+        } else {
+          renderer.setViewport(0, 0, w, h);
+          renderer.render(scene, mainCamera);
+        }
+      }
+
+      function handleResize() {
+        const container = document.getElementById('gameContainer');
+        const w = container.clientWidth;
+        const h = Math.max(1, container.clientHeight);
+        renderer.setSize(w, h);
+        mainCamera.aspect = w / h;
+        mainCamera.updateProjectionMatrix();
+        leftCamera.aspect = (w / 2) / h;
+        leftCamera.updateProjectionMatrix();
+        rightCamera.aspect = (w / 2) / h;
+        rightCamera.updateProjectionMatrix();
+      }
+
+      // =========================================================================
+      // 12. WIRE UP BUTTONS & START
+      // =========================================================================
+      function bindUI() {
+        document.getElementById('mode3dBtn').addEventListener('click', () => setViewMode('3d'));
+        document.getElementById('modeArBtn').addEventListener('click', () => setViewMode('ar'));
+        document.getElementById('modeVrBtn').addEventListener('click', () => setViewMode('vr'));
+        document.getElementById('gyroBtn').addEventListener('click', toggleGyro);
+
+        document.getElementById('muteBtn').addEventListener('click', () => {
+          AudioFX.muted = !AudioFX.muted;
+          document.getElementById('muteBtn').textContent = AudioFX.muted ? '🔇' : '🔊';
+        });
+
+        document.getElementById('arScaleSlider').addEventListener('input', (e) => {
+          worldRoot.scale.setScalar(parseFloat(e.target.value) || 1);
+        });
+        document.getElementById('arRecenterBtn').addEventListener('click', () => {
+          camYaw = 0.65; camPitch = 0.78; camDist = 15.5;
+          gyroBaseAlpha = null; gyroBaseBeta = null;
+          worldRoot.scale.setScalar(1);
+          document.getElementById('arScaleSlider').value = '1';
+          showToast('AR Village recentered!');
+        });
+
+        document.getElementById('collectAllBtn').addEventListener('click', (e) => {
+          collectPendingLoot(e.clientX, e.clientY);
+        });
+        document.getElementById('startRaidBtn').addEventListener('click', () => startAttackRaid(state.stageIndex));
+        document.getElementById('defendWaveBtn').addEventListener('click', startDefenseWave);
+        document.getElementById('nextBaseBtn').addEventListener('click', () => startAttackRaid(state.stageIndex + 1));
+        document.getElementById('endBattleBtn').addEventListener('click', finishBattle);
+
+        document.getElementById('returnHomeBtn').addEventListener('click', enterVillageMode);
+        document.getElementById('raidAgainBtn').addEventListener('click', () => {
+          if (state.gameMode === 'attack') startAttackRaid(state.stageIndex);
+          else startDefenseWave();
+        });
+
+        document.getElementById('inspCloseBtn').addEventListener('click', closeInspector);
+        document.getElementById('inspUpgradeBtn').addEventListener('click', () => {
+          const b = state.selectedBuildingObj;
+          if (!b || b.level >= 3) return;
+          const def = BUILDINGS[b.type];
+          const cost = Math.round((def.costGold || def.costElixir || 400) * b.level * 1.15);
+          if (state.gold < cost) {
+            AudioFX.play('error');
+            showToast('Need ' + cost + ' Gold to upgrade!');
+            return;
+          }
+          state.gold -= cost;
+          b.level++;
+          if (b.sourceRef) b.sourceRef.level = b.level;
+          saveGame();
+          enterVillageMode();
+          AudioFX.play('coin');
+          showToast(def.name + ' upgraded to Lv.' + b.level + '!');
+        });
+
+        document.getElementById('inspRemoveBtn').addEventListener('click', () => {
+          const b = state.selectedBuildingObj;
+          if (!b || b.type === 'townhall') return;
+          const idx = state.village.indexOf(b.sourceRef);
+          if (idx >= 0) state.village.splice(idx, 1);
+          state.gold += 50;
+          saveGame();
+          enterVillageMode();
+          AudioFX.play('build');
+          showToast('Building sold (+50 Gold).');
+        });
+
+        document.getElementById('helpBtn').addEventListener('click', () => {
+          document.getElementById('helpModal').classList.remove('hidden');
+        });
+        document.getElementById('closeHelpBtn').addEventListener('click', () => {
+          document.getElementById('helpModal').classList.add('hidden');
+        });
+        document.getElementById('gotItHelpBtn').addEventListener('click', () => {
+          document.getElementById('helpModal').classList.add('hidden');
+        });
+        document.getElementById('resetSaveBtn').addEventListener('click', () => {
+          try { localStorage.removeItem(SAVE_KEY); } catch (e) {}
+          state.gold = 1200; state.elixir = 1200; state.trophies = 0; state.stageIndex = 0;
+          state.pendingGold = 0; state.pendingElixir = 0;
+          state.village = JSON.parse(JSON.stringify(DEFAULT_VILLAGE));
+          document.getElementById('helpModal').classList.add('hidden');
+          enterVillageMode();
+          showToast('Village reset to fresh start!');
+        });
+
+        window.addEventListener('resize', handleResize);
+      }
+
+      window.onload = function() {
+        loadSave();
+        initThree();
+        setupInputListeners();
+        bindUI();
+        enterVillageMode();
+        requestAnimationFrame(animate);
+      };
+    })();
+  </script>
+</body>
+</html>
